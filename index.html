@@ -672,6 +672,59 @@ const sfx={
   win(){[523,659,784,1047].forEach((f,i)=>setTimeout(()=>beep(f,0.14,'square',0.045),i*90));},
   over(){[392,330,262,196].forEach((f,i)=>setTimeout(()=>beep(f,0.22,'triangle',0.07),i*150));}};
 
+/* ---------- music: the teaser's score, looped and switched by what the game is doing ---------- */
+/* 120 beats a minute, one step is half a beat. "calm" is the teaser's dark opening (a low held fifth, lone bell drops, a small plucked run);
+   "rush" is its chase (kick, snare, hats, a running bass and the plucked climb); the end chord rings when a level is cleared. */
+const BGM={out:null,bus:null,send:null,noise:null,sec:null,step:0,next:0,ring:0};
+const NOTE={C:0,'C#':1,D:2,'D#':3,E:4,F:5,'F#':6,G:7,'G#':8,A:9,'A#':10,B:11};
+function nf(n){const k=n.length-1; return 440*Math.pow(2,(NOTE[n.slice(0,k)]+(+n[k]-4)*12-9)/12);}
+function audioWake(){ try{ if(!ac){const AC=window.AudioContext||window.webkitAudioContext; if(AC) ac=new AC();} else if(ac.state==='suspended') ac.resume(); }catch(e){} }
+function bgmBus(now){ if(BGM.bus) BGM.bus.gain.setTargetAtTime(0,now,0.12); BGM.bus=ac.createGain(); BGM.bus.connect(BGM.out); }
+function bgmInit(){ if(BGM.out) return; const o=BGM.out=ac.createGain(); o.gain.value=0; o.connect(ac.destination);
+  const d=ac.createDelay(1), fb=ac.createGain(), wet=ac.createGain(); d.delayTime.value=0.375; fb.gain.value=0.3; wet.gain.value=0.45; d.connect(fb); fb.connect(d); d.connect(wet); wet.connect(o); BGM.send=d;   // a dotted echo for the bells and plucks
+  const b=ac.createBuffer(1,ac.sampleRate,ac.sampleRate), ch=b.getChannelData(0); let q=1234567; for(let i=0;i<ch.length;i++){q=(q*1664525+1013904223)>>>0; ch[i]=q/2147483648-1;} BGM.noise=b; bgmBus(ac.currentTime); }
+function voice(type,f,t,dur,vol,o){ o=o||{}; const osc=ac.createOscillator(), g=ac.createGain(); osc.type=type; osc.frequency.setValueAtTime(f,t); if(o.to) osc.frequency.exponentialRampToValueAtTime(o.to,t+dur); if(o.detune) osc.detune.value=o.detune;
+  g.gain.setValueAtTime(0.0001,t); g.gain.exponentialRampToValueAtTime(vol,t+(o.att||0.006)); if(o.rel) g.gain.setValueAtTime(vol,t+dur-o.rel); g.gain.exponentialRampToValueAtTime(0.0001,t+dur);
+  let n=osc; if(o.lp){const lp=ac.createBiquadFilter(); lp.type='lowpass'; lp.frequency.value=o.lp; osc.connect(lp); n=lp;} n.connect(g); g.connect(BGM.bus); if(o.echo) g.connect(BGM.send); osc.start(t); osc.stop(t+dur+0.05); }
+function hiss(t,dur,vol,type,freq){ const src=ac.createBufferSource(), f=ac.createBiquadFilter(), g=ac.createGain(); src.buffer=BGM.noise; src.loop=true; f.type=type; f.frequency.value=freq;
+  g.gain.setValueAtTime(vol,t); g.gain.exponentialRampToValueAtTime(0.0001,t+dur); src.connect(f); f.connect(g); g.connect(BGM.bus); src.start(t,(t*7.3)%0.5); src.stop(t+dur+0.05); }
+const mus={
+  pad(notes,t,dur,v){ for(const n of notes){const f=nf(n), rel=Math.min(0.9,dur*0.4); voice('sawtooth',f,t,dur,v*0.45,{att:0.45,rel,lp:700,detune:-7}); voice('triangle',f,t,dur,v,{att:0.45,rel,detune:6});} },
+  glock(n,t,v){const f=nf(n); voice('sine',f,t,1.3,v,{echo:1}); voice('sine',f*4,t,0.3,v*0.22);},
+  pluck(n,t,v){const f=nf(n); voice('triangle',f,t,0.32,v,{echo:1}); voice('square',f,t,0.16,v*0.22,{lp:1800});},
+  bass(n,t,v){const f=nf(n); voice('triangle',f,t,0.24,v); voice('sine',f,t,0.24,v*0.6);},
+  kick(t,v){voice('sine',150,t,0.2,v,{to:42});},
+  snare(t,v){hiss(t,0.13,v,'bandpass',1900); voice('triangle',190,t,0.09,v*0.6,{to:120});},
+  hat(t,v){hiss(t,0.04,v,'highpass',7000);},
+  crash(t,v){hiss(t,1.1,v,'highpass',4200);} };
+const CALM_BELL={4:'A5',10:'F5',14:'D5',36:'C6',42:'A5',46:'F5',56:'E5',62:'C#5'},
+  CALM_RUN={17:'D4',18:'F4',19:'A4',20:'F4',21:'D4',22:'F4',33:'F4',34:'A4',35:'C5',36:'A4',37:'F4',38:'A4',49:'A3',50:'C#4',51:'E4',52:'C#4',53:'A3',54:'E4'},
+  RUSH_BASS={0:'D2',2:'D2',3:'D2',4:'D2',6:'D2',7:'D2',8:'F2',10:'F2',11:'F2',12:'A2',14:'A2',15:'A2'},
+  RUSH_RUN=['D4','A4','D5','A4','F4','A4','D5','A4','G4','A#4','D5','A#4','A4','C#5','E5','C#5'];
+function bgmStep(sec,step,t){
+  if(sec==='calm'){ const k=step%64;                                   // sixteen seconds: D minor twice, then F and A to lead back
+    if(k===0) mus.pad(['D2','A2'],t,4.2,0.05); else if(k===16) mus.pad(['D2','A2','F3'],t,4.2,0.05); else if(k===32) mus.pad(['F2','C3','A3'],t,4.2,0.05); else if(k===48) mus.pad(['A2','E3','A3'],t,4.2,0.05);
+    if(CALM_BELL[k]) mus.glock(CALM_BELL[k],t,0.05);
+    if(CALM_RUN[k]) mus.pluck(CALM_RUN[k],t,0.04); }
+  else { const k=step%16;                                              // four seconds: the teaser's chase bar, then two beats each of F and A
+    if(step===0) mus.crash(t,0.05);
+    if(k===0||k===3||k===6||k===8||k===11||k===14) mus.kick(t,0.16);
+    if(k===2||k===6||k===10||k===14) mus.snare(t,0.05);
+    mus.hat(t,k%2?0.012:0.03);
+    if(RUSH_BASS[k]) mus.bass(RUSH_BASS[k],t,0.09);
+    if(k===0) mus.pad(['D3','F3','A3'],t,2.05,0.035); else if(k===8) mus.pad(['F3','A3','C4'],t,1.05,0.035); else if(k===12) mus.pad(['A3','C#4','E4'],t,1.05,0.035);
+    mus.pluck(RUSH_RUN[k],t,0.045); } }
+function bgmWant(){ if(!soundOn||G.mode==='over'||G.mode==='win') return null; if(G.mode==='title') return 'calm'; return G.rushOn?'rush':'calm'; }
+function bgmTick(){ if(!ac||ac.state!=='running') return; bgmInit(); const now=ac.currentTime, want=bgmWant();
+  BGM.out.gain.setTargetAtTime(soundOn&&(want||BGM.ring>now)?(G.mode==='pause'?0.25:0.7):0,now,0.15);          // quieter while paused, silent with sound off
+  if(want!==BGM.sec){ BGM.sec=want; BGM.step=0; BGM.next=now+0.06; bgmBus(now); }                               // a new section starts from its first bar; the old one fades under it
+  if(!want) return; if(BGM.next<now) BGM.next=now+0.06;                                                         // the tab was in the background: pick up from now
+  while(BGM.next<now+0.2){ bgmStep(want,BGM.step,BGM.next); BGM.step++; BGM.next+=0.25; } }
+function bgmSting(){ if(!soundOn||!ac||ac.state!=='running') return; bgmInit(); const t=ac.currentTime+0.05; bgmBus(t); BGM.sec=null; BGM.ring=t+4.5;                  // level cleared: the teaser's last chord
+  mus.kick(t,0.16); mus.crash(t,0.045); mus.pad(['D3','A3','F#4','A4'],t,3.6,0.05); mus.bass('D2',t,0.11);
+  ['D5','F#5','A5','D6'].forEach((n,i)=>mus.glock(n,t+i*0.12,0.06)); mus.glock('A5',t+1.5,0.04); }
+addEventListener('pointerdown',audioWake,true); addEventListener('keydown',audioWake,true);
+
 /* ---------- layout ---------- */
 function makePattern(bg,dot,alpha){ try{const s=Math.max(8,Math.round(T*dpr)), pc=document.createElement('canvas'); pc.width=pc.height=s; const c=pc.getContext('2d');
   c.fillStyle=bg; c.fillRect(0,0,s,s); c.fillStyle=dot; c.globalAlpha=alpha; const r=Math.max(1,s*0.028);
@@ -781,7 +834,7 @@ function floatText(cx,cy,text,col){G.texts.push({x:(cx+0.5)*T,y:(cy+0.1)*T,text,
 /* ---------- game flow ---------- */
 function showOnly(id){ for(const k of ['ovTitle','ovPause','ovOver','ovWin','ovHof','ovSetup','ovHow']) $(k).hidden=(k!==id); $('dpad').classList.toggle('live',!id); $('btnFire').classList.toggle('live',!id); $('bag').classList.toggle('live',!id); }
 function startGame(level,score,lives,keepLog,bag,charge){
-  try{ if(!ac){const AC=window.AudioContext||window.webkitAudioContext; if(AC) ac=new AC();} else if(ac.state==='suspended') ac.resume(); }catch(e){}
+  audioWake();
   G.level=level; G.score=score; G.lives=lives; G.pw.shield=0; G.mode='trans';
   if(!keepLog){G.log.length=0; G.runId=Date.now().toString(36)+Math.random().toString(36).slice(2,6); G.savedTotal=0;}   // a retry stays the same run
   G.bag=Object.assign({},bag||{}); G.charge=charge||0;
@@ -804,7 +857,7 @@ function levelComplete(){const m=G.maze, left=Math.max(0,Math.ceil(G.limit-G.tim
   $('wTimeL').textContent='Time left '+Math.floor(left/60)+':'+pad2(left%60)+' × 2'; $('wLivesL').textContent='Lives '+G.lives+' × 15';
   if(G.lives<startLives()) G.lives++;
   addCharge(15);
-  G.mode='win'; hudDirty=true; showOnly('ovWin'); $('btnNext').focus(); }
+  G.mode='win'; hudDirty=true; showOnly('ovWin'); $('btnNext').focus(); bgmSting(); }
 function nextLevel(){ if(G.mode!=='win') return; showOnly(null); G.win=null; G.mode='trans'; G.trans={phase:'out',t:0}; }
 // the celebration: bot and friends jump under falling confetti while the points count up
 function updateWin(dt,time){const w=G.win; w.t+=dt; const k=reduce?1:clamp((w.t-0.3)/1.2,0,1), e=1-Math.pow(1-k,3);
@@ -1996,7 +2049,7 @@ function drawLegend(t){ for(const ic of icons){const c=ic.c; c.setTransform(2,0,
 /* ---------- loop ---------- */
 let last=0, legendClock=0;
 function frame(ts){
-  const dt=Math.min(0.05,(ts-last)/1000||0); last=ts;
+  const dt=Math.min(0.05,(ts-last)/1000||0); last=ts; bgmTick();
   if(G.mode==='title'){      // main menu and its side screens: no maze to run
     if(!$('ovTitle').hidden) heroStep(dt,ts/1000); else if(!$('ovHow').hidden){legendClock-=dt; if(legendClock<=0){legendClock=reduce?1e9:0.05; drawLegend(reduce?0.6:ts/1000);}}
     requestAnimationFrame(frame); return; }
